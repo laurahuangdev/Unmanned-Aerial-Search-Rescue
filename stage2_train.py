@@ -23,7 +23,8 @@ from stage1_train import enhance_lab_dog
 
 
 class Stage2Dataset(Dataset):
-    def __init__(self, root: Path, split: str, augment: bool = False):
+    def __init__(self, root: Path, split: str, augment: bool = False,
+                 extra_not_person: Path | None = None):
         self.root = Path(root)
         self.split = split
         self.augment = augment
@@ -33,6 +34,19 @@ class Stage2Dataset(Dataset):
         if "person" not in self.folder.class_to_idx or "not_person" not in self.folder.class_to_idx:
             raise ValueError("Stage 2 requires class folders named 'person' and 'not_person'")
         self.class_to_idx = self.folder.class_to_idx
+        if extra_not_person is not None:
+            extra_root = Path(extra_not_person)
+            if not extra_root.is_dir():
+                raise FileNotFoundError(f"Hard-negative folder does not exist: {extra_root}")
+            extra_paths = sorted(
+                path for path in extra_root.rglob("*")
+                if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+            )
+            if not extra_paths:
+                raise FileNotFoundError(f"No hard-negative images found under {extra_root}")
+            negative_idx = self.class_to_idx["not_person"]
+            self.folder.samples.extend((str(path), negative_idx) for path in extra_paths)
+            self.folder.targets = [label for _, label in self.folder.samples]
 
     def __len__(self):
         return len(self.folder)
@@ -106,6 +120,10 @@ def main():
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--val-ratio", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--extra-not-person", type=Path, default=None,
+        help="Optional folder of mined hard-negative crops to add to Stage 2 training/validation",
+    )
     args = parser.parse_args()
     if not 0 < args.val_ratio < 1:
         parser.error("--val-ratio must be between 0 and 1")
@@ -117,11 +135,17 @@ def main():
         torch.cuda.manual_seed_all(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    train_full = Stage2Dataset(args.data, "train", augment=True)
+    train_full = Stage2Dataset(
+        args.data, "train", augment=True,
+        extra_not_person=args.extra_not_person,
+    )
     labels = [label for _, label in train_full.folder.samples]
     train_indices, val_indices = stratified_split(labels, args.val_ratio, args.seed)
     train_ds = Subset(train_full, train_indices)
-    val_full = Stage2Dataset(args.data, "train", augment=False)
+    val_full = Stage2Dataset(
+        args.data, "train", augment=False,
+        extra_not_person=args.extra_not_person,
+    )
     val_ds = Subset(val_full, val_indices)
     test_ds = Stage2Dataset(args.data, "test", augment=False)
     class_to_idx = train_full.class_to_idx

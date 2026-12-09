@@ -15,6 +15,7 @@ import numpy as np
 import torch
 from PIL import Image
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset, Subset
 import torchvision.transforms.functional as TF
 
@@ -65,10 +66,12 @@ def prepare_stage1_tensor(image_rgb: np.ndarray) -> torch.Tensor:
 class Stage1Dataset(Dataset):
     """Pair each image with its same-stem 17x30 grid target."""
 
-    def __init__(self, root: Path, split: str, augment: bool = False):
+    def __init__(self, root: Path, split: str, augment: bool = False,
+                 target_dilation_cells: int = 0):
         self.root = Path(root)
         self.split = split
         self.augment = augment
+        self.target_dilation_cells = target_dilation_cells if augment else 0
         self.image_dir = self.root / "stage1" / split / "images"
         self.grid_dir = self.root / "stage1" / split / "grid"
         if not self.image_dir.is_dir() or not self.grid_dir.is_dir():
@@ -101,6 +104,15 @@ class Stage1Dataset(Dataset):
         if target.shape != (GRID_H, GRID_W):
             raise ValueError(f"{image_path.stem}.npy: expected {(GRID_H, GRID_W)}, got {target.shape}")
         target = torch.from_numpy((target > 0).astype(np.float32)).unsqueeze(0)
+
+        # Optionally teach Stage 1 that cells next to a person are also useful
+        # candidate locations. Validation and test targets remain unchanged.
+        if self.target_dilation_cells > 0:
+            kernel = 2 * self.target_dilation_cells + 1
+            target = F.max_pool2d(
+                target.unsqueeze(0), kernel_size=kernel, stride=1,
+                padding=self.target_dilation_cells,
+            ).squeeze(0)
 
         if self.augment and random.random() < 0.5:
             image_tensor = torch.flip(image_tensor, dims=[2])
@@ -198,10 +210,16 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--val-ratio", type=float, default=0.1)
     parser.add_argument("--threshold", type=float, default=0.15)
+    parser.add_argument(
+        "--target-dilation-cells", type=int, default=0,
+        help="Expand positive training grid labels by this many cells (0 keeps original labels)",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if not 0 < args.val_ratio < 1:
         parser.error("--val-ratio must be between 0 and 1")
+    if args.target_dilation_cells < 0:
+        parser.error("--target-dilation-cells must be >= 0")
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -210,7 +228,10 @@ def main():
         torch.cuda.manual_seed_all(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    full_train = Stage1Dataset(args.data, "train", augment=True)
+    full_train = Stage1Dataset(
+        args.data, "train", augment=True,
+        target_dilation_cells=args.target_dilation_cells,
+    )
     indices = list(range(len(full_train)))
     random.Random(args.seed).shuffle(indices)
     val_count = max(1, round(len(indices) * args.val_ratio))
@@ -265,6 +286,7 @@ def main():
                 "epoch": epoch,
                 "preprocessing": "Lab CLAHE + DoG v1",
                 "se_attention": True,
+                "target_dilation_cells": args.target_dilation_cells,
             }, args.out)
 
     checkpoint = torch.load(args.out, map_location=device, weights_only=False)

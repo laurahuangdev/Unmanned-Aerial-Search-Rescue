@@ -1,6 +1,7 @@
 # Local datasets (keep large images and dataset metadata out of Git)
 /data/dataset_stages/
 /data/sar_test_raw/
+/data/mined_stage2_hard_negatives/
 
 # Python bytecode/cache
 __pycache__/
@@ -8,3 +9,4 @@ __pycache__/
 
 # Training checkpoints, smoke-test crops, and inference outputs
 /runs/
+/results/
