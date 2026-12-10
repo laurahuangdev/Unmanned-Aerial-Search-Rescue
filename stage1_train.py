@@ -264,7 +264,14 @@ def main():
             targets = targets.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, enabled=pin):
-                loss = focal_loss(model(images), targets)
+                logits = model(images)
+            # Keep sigmoid/log operations in focal loss in FP32. In FP16,
+            # 1 - 1e-6 can round to 1 and make log(1 - probability) infinite.
+            loss = focal_loss(logits.float(), targets.float())
+            if not torch.isfinite(loss):
+                raise FloatingPointError(
+                    f"Non-finite Stage 1 loss at epoch {epoch}: {loss.item()}"
+                )
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()

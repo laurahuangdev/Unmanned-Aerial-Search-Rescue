@@ -151,3 +151,30 @@ python evaluate_cascade_raw.py --data data/dataset_stages --raw-zip "incoming/�
 5. **用 validation 選 person threshold**：比較不同 threshold 的 precision、recall、F1 與空白影像誤報比例，再固定一組設定。降低門檻通常會增加 recall，也可能增加 FP；提高門檻通常會減少 FP，也可能增加 FN。
 6. **最後才用 test 做一次確認**：本次 500 張 test 已用來查看錯誤案例和比較設定，後續開發用 validation，最後報告泛化效果應另留新的 holdout test set。Stage 2 crop 分類器的 F1 是輔助指標，主要成果仍以原圖 cascade 指標為準。
 
+### 1.11 Stage 1 FP32 loss 實驗（exp03_fp32）
+
+為避免混合精度（FP16）下 focal loss 的 sigmoid / log 計算出現數值不穩定，Stage 1 訓練改為只在模型 forward 使用 autocast，並將 logits 與 targets 轉成 FP32 後計算 focal loss；另加入 finite loss 檢查，遇到 NaN 或 Inf 時立即中止並指出 epoch。這項修改是數值穩定性保護，不保證指標一定提升。模型存為 `runs/stage1/exp03_fp32.pt`。
+
+訓練時使用預設 `seed=42`、`val_ratio=0.1`，因此從 3000 張 train 影像固定切出相同的 300 張驗證影像。將 `exp01.pt` 和 `exp03_fp32.pt` 載入後，在這批驗證影像上以 `threshold=0.15` 重算：
+
+| Stage 1 checkpoint | 最佳 epoch | 驗證 loss | 驗證 cell recall@0.15 |
+|---|---:|---:|---:|
+| exp01 | 23 | 0.3266 | 0.9524 |
+| exp03_fp32 | 32 | 0.2959 | 0.9431 |
+
+`exp03_fp32` 的驗證 loss 較低，但 cell recall 比 exp01 低 0.0093；因此在 validation 指標上沒有全面勝過 exp01。FP32 修改的主要目的為避免 loss 數值異常，而非直接提高 recall。
+
+再以 Stage 2 `exp02_hardneg.pt` 和原圖流程的固定候選設定（Stage 1 threshold 0.15、proposal min distance 1.5、最多 50 個 proposals、person threshold 0.5）評估 500 張 1920×1080 原始測試影像：
+
+```text
+Stage 1 checkpoint: runs/stage1/exp03_fp32.pt
+Stage 2 checkpoint: runs/stage2/exp02_hardneg.pt
+TP=655 FP=173 FN=174
+stage1_covered_gt=728/829; stage1_gt_coverage_recall=0.8782
+precision=0.7911 recall=0.7901 f1=0.7906
+empty_images=148; empty_images_with_false_positives=38
+AGL <=40m recall=0.9206; 40-80m recall=0.8606; >80m recall=0.7179
+```
+
+與 exp01 Stage 1 + exp02_hardneg Stage 2 的原圖 cascade 結果相比，exp03_fp32 的 F1 為 0.7906（原組合 0.7681），FP 為 173（原組合 223），但 TP 少 1（655 對 656），Recall 幾乎相同（0.7901 對 0.7913）。因此 exp03_fp32 是值得保留的候選 checkpoint，但驗證集 cell recall 較低；而 500 張 test 已用於多次檢查與比較，不應再用它反覆調參或作為完全獨立的最終泛化估計。後續模型選擇應依 validation，正式泛化評估則需新的 holdout test set。
+
