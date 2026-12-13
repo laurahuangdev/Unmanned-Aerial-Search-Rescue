@@ -156,10 +156,10 @@ def main():
     parser.add_argument("--stage2", type=Path, default=Path("runs/stage2/exp01.pt"))
     parser.add_argument("--out", type=Path,
                         default=Path("runs/exp01/cascade_eval_raw_per_image.csv"))
-    parser.add_argument("--stage1-threshold", type=float, default=0.15)
+    parser.add_argument("--stage1-threshold", type=float, default=0.05)
     parser.add_argument("--person-threshold", type=float, default=0.5)
-    parser.add_argument("--proposal-min-distance", type=float, default=1.5)
-    parser.add_argument("--max-proposals", type=int, default=50)
+    parser.add_argument("--proposal-min-distance", type=float, default=1.0)
+    parser.add_argument("--max-proposals", type=int, default=75)
     args = parser.parse_args()
 
     split_dir = args.data / "stage1" / "test"

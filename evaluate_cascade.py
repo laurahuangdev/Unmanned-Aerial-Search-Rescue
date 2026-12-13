@@ -82,7 +82,7 @@ def agl_bucket(agl):
 
 def evaluate_image(image_path, gt_boxes, stage1_model, stage2_model,
                    person_idx, device, stage1_threshold, person_threshold,
-                   merge_kernel):
+                   proposal_min_distance, max_proposals):
     rgb = np.asarray(Image.open(image_path).convert("RGB"))
     if rgb.shape[:2] != (IMAGE_H, IMAGE_W):
         raise ValueError(
@@ -93,7 +93,12 @@ def evaluate_image(image_path, gt_boxes, stage1_model, stage2_model,
     stage1_tensor = prepare_stage1_tensor(rgb).unsqueeze(0).to(device)
     with torch.no_grad():
         probability = stage1_model(stage1_tensor).sigmoid()[0, 0].cpu().numpy()
-    proposals = merged_candidates(probability, stage1_threshold, merge_kernel)
+    proposals = merged_candidates(
+        probability,
+        stage1_threshold,
+        min_distance=proposal_min_distance,
+        max_candidates=max_proposals,
+    )
 
     crop_w = max(1, int(round(STAGE2_CROP_SOURCE * IMAGE_W / 1920)))
     crop_h = max(1, int(round(STAGE2_CROP_SOURCE * IMAGE_H / 1080)))
@@ -136,9 +141,10 @@ def main():
     parser.add_argument("--stage2", type=Path, default=Path("runs/stage2/exp01.pt"))
     parser.add_argument("--out", type=Path,
                         default=Path("runs/exp01/cascade_eval_per_image.csv"))
-    parser.add_argument("--stage1-threshold", type=float, default=0.15)
+    parser.add_argument("--stage1-threshold", type=float, default=0.05)
     parser.add_argument("--person-threshold", type=float, default=0.5)
-    parser.add_argument("--merge-kernel", type=int, default=3)
+    parser.add_argument("--proposal-min-distance", type=float, default=1.0)
+    parser.add_argument("--max-proposals", type=int, default=75)
     args = parser.parse_args()
 
     split_dir = args.data / "stage1" / "test"
@@ -180,7 +186,7 @@ def main():
             proposals, predicted, tp, fp, fn = evaluate_image(
                 image_path, gt_boxes, stage1_model, stage2_model, person_idx,
                 device, args.stage1_threshold, args.person_threshold,
-                args.merge_kernel,
+                args.proposal_min_distance, args.max_proposals,
             )
             records.append({
                 "image": relative_image,

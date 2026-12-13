@@ -53,9 +53,9 @@ def main():
         "--out", type=Path,
         default=Path("data/mined_stage2_hard_negatives/exp01"),
     )
-    parser.add_argument("--stage1-threshold", type=float, default=0.15)
-    parser.add_argument("--proposal-min-distance", type=float, default=1.5)
-    parser.add_argument("--max-proposals", type=int, default=50)
+    parser.add_argument("--stage1-threshold", type=float, default=0.05)
+    parser.add_argument("--proposal-min-distance", type=float, default=1.0)
+    parser.add_argument("--max-proposals", type=int, default=75)
     parser.add_argument("--mine-threshold", type=float, default=0.10,
                         help="Keep background crops whose current person score meets this value")
     parser.add_argument("--max-per-image", type=int, default=8)

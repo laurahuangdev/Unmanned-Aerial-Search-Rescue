@@ -80,11 +80,11 @@ def main():
     parser.add_argument("--stage1", type=Path, default=Path("runs/stage1/best_enhanced.pt"))
     parser.add_argument("--stage2", type=Path, default=Path("runs/stage2/best_stage2.pt"))
     parser.add_argument("--output", type=Path, default=Path("runs/cascade/result.jpg"))
-    parser.add_argument("--stage1-threshold", type=float, default=0.15)
+    parser.add_argument("--stage1-threshold", type=float, default=0.05)
     parser.add_argument("--person-threshold", type=float, default=0.5)
-    parser.add_argument("--proposal-min-distance", type=float, default=1.5,
+    parser.add_argument("--proposal-min-distance", type=float, default=1.0,
                         help="Minimum spacing between proposal centers, in grid cells")
-    parser.add_argument("--max-proposals", type=int, default=50,
+    parser.add_argument("--max-proposals", type=int, default=75,
                         help="Maximum number of Stage 1 proposals sent to Stage 2")
     parser.add_argument("--save-crops", action="store_true")
     args = parser.parse_args()
