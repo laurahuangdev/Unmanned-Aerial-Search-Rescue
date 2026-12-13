@@ -178,3 +178,46 @@ AGL <=40m recall=0.9206; 40-80m recall=0.8606; >80m recall=0.7179
 
 與 exp01 Stage 1 + exp02_hardneg Stage 2 的原圖 cascade 結果相比，exp03_fp32 的 F1 為 0.7906（原組合 0.7681），FP 為 173（原組合 223），但 TP 少 1（655 對 656），Recall 幾乎相同（0.7901 對 0.7913）。因此 exp03_fp32 是值得保留的候選 checkpoint，但驗證集 cell recall 較低；而 500 張 test 已用於多次檢查與比較，不應再用它反覆調參或作為完全獨立的最終泛化估計。後續模型選擇應依 validation，正式泛化評估則需新的 holdout test set。
 
+### 1.12 Stage 1 驗證候選效率工具
+
+新增 `evaluate_stage1_val.py`，以 Stage 1 訓練程式相同的 `seed=42`、`val_ratio=0.1` 從 train split 重現 300 張 validation 子集，並比較多個 Stage 1 checkpoint。固定 proposal threshold、最小間距與候選數上限後，輸出 cell recall、GT 中心被 48×48（等同原圖 96×96）候選 crop 覆蓋率，以及每張影像平均候選數；逐影像結果另存 CSV。此工具只讀取 train 中保留的 validation 影像與 GT，不使用 test split，可協助辨別 heatmap cell recall 和實際候選覆蓋、候選成本之間的差異。
+
+```bash
+python evaluate_stage1_val.py --data data/dataset_stages --stage1 runs/stage1/exp01.pt --stage1 runs/stage1/exp03_fp32.pt --threshold 0.15 --proposal-min-distance 1.5 --max-proposals 50 --out runs/improvements/stage1_val_exp01_vs_exp03.csv
+```
+
+### 1.13 Stage 1 高召回候選設定（暫定）
+
+依 `exp03_fp32` 在相同 300 張 validation 上的候選覆蓋實驗，暫定推論設定為 `stage1_threshold=0.05`、`proposal_min_distance=1.0`、`max_proposals=75`。在此設定下，Stage 1 覆蓋 511/515 個 GT（0.9922），平均每張提出 73.01 個候選。把上限增加到 100 後覆蓋 512/515（0.9942），但平均候選升至 95.42；因此目前先以 75 為運算量和覆蓋率間的暫定點。
+
+此結果只代表 Stage 1 候選 crop 的 GT 中心覆蓋，不能代表 Stage 2 分類後的 cascade recall。此設定先作高召回推論候選，後續應在未參與調參的資料上確認完整 cascade 表現。`cascade_infer.py`、cascade 評估工具、validation 評估工具與 hard-negative mining 工具的預設候選參數已對齊；命令列仍可覆寫。Stage 1 訓練程式中的 `--threshold` 是訓練期間計算 cell recall 的門檻，和推論候選 threshold 分開，因此保持原值。
+
+### 1.14 Stage 1 每 epoch 候選效率與 checkpoint 選擇
+
+`stage1_train.py` 現在每個 epoch 都會輸出 cell recall、Stage 1 GT crop coverage recall 和平均候選數，落實組員第一項建議：挑模型時同時看目標覆蓋與候選成本。候選效率指標使用固定的 validation split，以及候選參數 `proposal_threshold=0.05`、`proposal_min_distance=1.0`、`max_proposals=75`。
+
+老師給的任務原則是山區搜救要優先維持很高的 Recall，寧可接受較多候選與較慢的 Stage 2，也不要為了省計算而漏掉人。因此目前的模型規則是先要求 validation GT crop coverage 達到至少 99%，再於達標 epoch 中選平均候選數最少者；候選數相同時選 coverage 較高者。若沒有 epoch 達到 99%，則先選 coverage 最高者，再以候選數較少者決勝。99% 是專案目前採用的暫定操作門檻，不是老師指定的數字，可用 `--min-val-gt-coverage` 調整。候選數只在維持高覆蓋的前提下作效率取捨，不能凌駕 Recall。
+
+訓練期間的 `test_cell_recall` 僅作最後輸出，不參與 checkpoint 選擇；模型選擇使用 validation，test 不應用來挑 epoch 或調參。因既有 500 張 test 已被多次用於比較，相關結果只能作開發診斷，正式泛化結論仍需要新的未參與調參資料。
+
+本次 `exp04_valselect.pt` 的驗證輸出為 best epoch 38、cell recall@0.05=`0.9775`、GT coverage `510/515=0.9903`、平均候選 `70.10`，達到目前 99% 門檻。使用相同 validation 與 `.05 / 1.0 / 75` 候選設定比較 `exp03_fp32.pt`，其 cell recall@0.05=`0.9921`、coverage `511/515=0.9922`、平均候選 `73.01`。這顯示 exp04 以少約 2.91 個候選換得略低的 cell recall 與 crop coverage；實際 checkpoint 是否較適合，還須依搜救任務的 Recall 優先程度和完整 cascade 結果判斷，不能只看候選數。
+
+新的 Stage 1 實驗應使用不同輸出檔名，避免覆寫既有 checkpoint：
+
+```bash
+python stage1_train.py --data data/dataset_stages --out runs/stage1/exp04_valselect.pt --proposal-threshold 0.05 --proposal-min-distance 1.0 --max-proposals 75 --min-val-gt-coverage 0.99
+```
+
+### 1.15 高 Recall 候選設定接上 Stage 2 的結果
+
+以固定候選設定 `.05 / 1.0 / 75` 在 500 張原始測試影像比較 Stage 1 checkpoint，Stage 2 固定使用 `exp02_hardneg.pt`：
+
+| Stage 1 | TP | FP | FN | Precision | Recall | F1 | Stage 1 GT coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| exp03_fp32 | 765 | 675 | 64 | 0.5312 | 0.9228 | 0.6743 | 820/829 (0.9891) |
+| exp04_valselect | 765 | 696 | 64 | 0.5236 | 0.9228 | 0.6681 | 820/829 (0.9891) |
+
+兩個 checkpoint 的 cascade TP、FN 和 Recall 相同；exp03_fp32 少 21 個 FP，F1 也較高。以目前資料而言，exp04 在 validation 上少提出一些候選，但沒有因此改善這次完整 cascade 指標。此 500 張 test 已參與多輪開發比較，不能視為未碰觸的最終 holdout。
+
+另以 `exp03_fp32.pt` 搭配 Stage 2 `exp03_hardneg_highrecall.pt` 評估相同原圖流程，結果為 TP=755、FP=925、FN=74、Precision=0.4494、Recall=0.9107、F1=0.6018，空景誤報影像為 99 張。相較 Stage 2 `exp02_hardneg.pt` 的 TP=765、FP=675、FN=64、Recall=0.9228，這次高 Recall 專用 hard-negative 實驗並未改善 cascade，且漏人與誤報都增加；目前不應僅憑 Stage 2 crop-level 分數認定它更好。
+

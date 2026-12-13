@@ -7,6 +7,8 @@ Requires: torch, torchvision, numpy, Pillow, opencv-python-headless.
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 import random
 from pathlib import Path
 
@@ -200,6 +202,100 @@ def evaluate(model, loader, device, threshold):
     return total_loss / max(1, len(loader)), total_hit / max(1.0, total_positive)
 
 
+def merged_candidates(probability, threshold, min_distance, max_candidates):
+    """Keep this selection logic aligned with cascade_infer.merged_candidates."""
+    rows, cols = np.where(probability >= threshold)
+    if len(rows) == 0:
+        return []
+    scores = probability[rows, cols]
+    order = np.argsort(scores)[::-1]
+    min_distance_sq = float(min_distance) ** 2
+    selected_points = []
+    candidates = []
+    for idx in order:
+        row, col = int(rows[idx]), int(cols[idx])
+        if any((col - prev_col) ** 2 + (row - prev_row) ** 2 < min_distance_sq
+               for prev_col, prev_row in selected_points):
+            continue
+        candidates.append((float(col), float(row)))
+        selected_points.append((col, row))
+        if len(candidates) >= max_candidates:
+            break
+    return candidates
+
+
+def maximum_one_to_one_matches(candidate_centers, boxes, crop_w=48, crop_h=48):
+    """Count GT box centers covered by candidate crops, matching one-to-one."""
+    gt_centers = [
+        ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+        for box in boxes
+    ]
+    adjacency = []
+    for pred_x, pred_y in candidate_centers:
+        nearby = []
+        for gt_index, (gt_x, gt_y) in enumerate(gt_centers):
+            dx, dy = pred_x - gt_x, pred_y - gt_y
+            if abs(dx) <= crop_w / 2 and abs(dy) <= crop_h / 2:
+                nearby.append((dx * dx + dy * dy, gt_index))
+        adjacency.append([gt_index for _, gt_index in sorted(nearby)])
+
+    gt_to_candidate = [-1] * len(boxes)
+
+    def assign(candidate_index, seen_gt):
+        for gt_index in adjacency[candidate_index]:
+            if seen_gt[gt_index]:
+                continue
+            seen_gt[gt_index] = True
+            previous = gt_to_candidate[gt_index]
+            if previous == -1 or assign(previous, seen_gt):
+                gt_to_candidate[gt_index] = candidate_index
+                return True
+        return False
+
+    return sum(
+        assign(candidate_index, [False] * len(boxes))
+        for candidate_index in range(len(candidate_centers))
+    )
+
+
+@torch.no_grad()
+def evaluate_candidate_efficiency(model, loader, dataset, indices, boxes_by_stem,
+                                  device, threshold, min_distance, max_candidates):
+    """Measure validation GT coverage and proposal count using inference settings."""
+    model.eval()
+    total_gt = total_covered = total_candidates = image_count = 0
+    for images, _ in loader:
+        probabilities = model(images.to(device, non_blocking=True)).sigmoid().cpu().numpy()
+        for probability in probabilities:
+            dataset_index = indices[image_count]
+            image_path = dataset.images[dataset_index]
+            boxes = boxes_by_stem.get(image_path.stem)
+            if boxes is None:
+                raise KeyError(f"No GT boxes in index.csv for {image_path.name}")
+
+            grid_centers = merged_candidates(
+                probability[0], threshold, min_distance, max_candidates
+            )
+            crop_centers = [
+                ((grid_x + 0.5) * CELL_SIZE, (grid_y + 0.5) * CELL_SIZE)
+                for grid_x, grid_y in grid_centers
+            ]
+            total_gt += len(boxes)
+            total_covered += maximum_one_to_one_matches(crop_centers, boxes)
+            total_candidates += len(grid_centers)
+            image_count += 1
+
+    return total_covered, total_gt, total_candidates / max(1, image_count)
+
+
+def load_gt_boxes(index_path):
+    boxes_by_stem = {}
+    with index_path.open("r", encoding="utf-8-sig", newline="") as csv_file:
+        for row in csv.DictReader(csv_file):
+            boxes_by_stem[Path(row["image"]).stem] = json.loads(row["boxes_960x540"])
+    return boxes_by_stem
+
+
 def main():
     parser = argparse.ArgumentParser(description="Train the Stage 1 candidate heatmap model")
     parser.add_argument("--data", type=Path, default=Path("data/dataset_stages"))
@@ -209,7 +305,16 @@ def main():
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--val-ratio", type=float, default=0.1)
-    parser.add_argument("--threshold", type=float, default=0.15)
+    parser.add_argument(
+        "--threshold", type=float, default=0.15,
+        help="Threshold used to report Stage 1 heatmap cell recall",
+    )
+    parser.add_argument("--proposal-threshold", type=float, default=0.05,
+                        help="Stage 1 threshold used to form inference proposals on validation")
+    parser.add_argument("--proposal-min-distance", type=float, default=1.0)
+    parser.add_argument("--max-proposals", type=int, default=75)
+    parser.add_argument("--min-val-gt-coverage", type=float, default=0.99,
+                        help="Prefer epochs meeting this validation GT-crop coverage")
     parser.add_argument(
         "--target-dilation-cells", type=int, default=0,
         help="Expand positive training grid labels by this many cells (0 keeps original labels)",
@@ -220,6 +325,14 @@ def main():
         parser.error("--val-ratio must be between 0 and 1")
     if args.target_dilation_cells < 0:
         parser.error("--target-dilation-cells must be >= 0")
+    if not 0 <= args.proposal_threshold <= 1:
+        parser.error("--proposal-threshold must be between 0 and 1")
+    if args.proposal_min_distance < 0:
+        parser.error("--proposal-min-distance must be >= 0")
+    if args.max_proposals < 1:
+        parser.error("--max-proposals must be >= 1")
+    if not 0 <= args.min_val_gt_coverage <= 1:
+        parser.error("--min-val-gt-coverage must be between 0 and 1")
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -237,7 +350,8 @@ def main():
     val_count = max(1, round(len(indices) * args.val_ratio))
     val_indices, train_indices = indices[:val_count], indices[val_count:]
     train_ds = Subset(full_train, train_indices)
-    val_ds = Subset(Stage1Dataset(args.data, "train", augment=False), val_indices)
+    val_full = Stage1Dataset(args.data, "train", augment=False)
+    val_ds = Subset(val_full, val_indices)
     test_ds = Stage1Dataset(args.data, "test", augment=False)
 
     pin = device.type == "cuda"
@@ -253,9 +367,20 @@ def main():
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs)
     scaler = torch.amp.GradScaler("cuda", enabled=pin)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    best_recall = -1.0
+    boxes_by_stem = load_gt_boxes(args.data / "stage1" / "train" / "index.csv")
+    best_is_feasible = False
+    best_coverage = -1.0
+    best_avg_proposals = float("inf")
+    best_cell_recall = -1.0
 
-    print(f"device={device}; train={len(train_ds)}; val={len(val_ds)}; test={len(test_ds)}", flush=True)
+    print(
+        f"device={device}; train={len(train_ds)}; val={len(val_ds)}; test={len(test_ds)}; "
+        f"proposal_threshold={args.proposal_threshold}; "
+        f"proposal_min_distance={args.proposal_min_distance}; "
+        f"max_proposals={args.max_proposals}; "
+        f"min_val_gt_coverage={args.min_val_gt_coverage}",
+        flush=True,
+    )
     for epoch in range(1, args.epochs + 1):
         model.train()
         train_sum = 0.0
@@ -279,17 +404,48 @@ def main():
         scheduler.step()
 
         val_loss, val_recall = evaluate(model, val_loader, device, args.threshold)
+        covered_gt, total_gt, avg_proposals = evaluate_candidate_efficiency(
+            model, val_loader, val_full, val_indices, boxes_by_stem, device,
+            args.proposal_threshold, args.proposal_min_distance, args.max_proposals,
+        )
+        val_coverage = covered_gt / max(1, total_gt)
+        is_feasible = val_coverage >= args.min_val_gt_coverage
+        if is_feasible:
+            should_save = (
+                not best_is_feasible
+                or avg_proposals < best_avg_proposals - 1e-9
+                or (abs(avg_proposals - best_avg_proposals) <= 1e-9
+                    and val_coverage > best_coverage)
+            )
+        else:
+            should_save = (
+                not best_is_feasible
+                and (val_coverage > best_coverage + 1e-9
+                     or (abs(val_coverage - best_coverage) <= 1e-9
+                         and avg_proposals < best_avg_proposals))
+            )
         print(f"epoch {epoch:03d}/{args.epochs} train_loss={train_sum/max(1,len(train_loader)):.4f} "
-              f"val_loss={val_loss:.4f} val_cell_recall@{args.threshold:.2f}={val_recall:.4f}",
+              f"val_loss={val_loss:.4f} val_cell_recall@{args.threshold:.2f}={val_recall:.4f} "
+              f"val_gt_coverage={covered_gt}/{total_gt} val_gt_coverage_recall={val_coverage:.4f} "
+              f"val_avg_proposals={avg_proposals:.2f}",
               flush=True)
-        if val_recall > best_recall:
-            best_recall = val_recall
+        if should_save:
+            best_is_feasible = is_feasible
+            best_coverage = val_coverage
+            best_avg_proposals = avg_proposals
+            best_cell_recall = val_recall
             torch.save({
                 "model": model.state_dict(),
                 "input_size": (IMAGE_W, GRID_H * CELL_SIZE),
                 "grid_size": (GRID_H, GRID_W),
                 "threshold": args.threshold,
                 "val_cell_recall": val_recall,
+                "val_gt_coverage_recall": val_coverage,
+                "val_avg_proposals": avg_proposals,
+                "proposal_threshold": args.proposal_threshold,
+                "proposal_min_distance": args.proposal_min_distance,
+                "max_proposals": args.max_proposals,
+                "min_val_gt_coverage": args.min_val_gt_coverage,
                 "epoch": epoch,
                 "preprocessing": "Lab CLAHE + DoG v1",
                 "se_attention": True,
@@ -299,7 +455,13 @@ def main():
     checkpoint = torch.load(args.out, map_location=device, weights_only=False)
     model.load_state_dict(checkpoint["model"])
     test_loss, test_recall = evaluate(model, test_loader, device, args.threshold)
-    print(f"best_epoch={checkpoint['epoch']} best_val_cell_recall={best_recall:.4f}")
+    print(
+        f"best_epoch={checkpoint['epoch']} "
+        f"best_val_cell_recall={best_cell_recall:.4f} "
+        f"best_val_gt_coverage_recall={best_coverage:.4f} "
+        f"best_val_avg_proposals={best_avg_proposals:.2f} "
+        f"coverage_target_met={best_is_feasible}"
+    )
     print(f"test_loss={test_loss:.4f} test_cell_recall@{args.threshold:.2f}={test_recall:.4f}")
     print(f"checkpoint={args.out}")
 

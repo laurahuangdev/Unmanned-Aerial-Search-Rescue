@@ -84,8 +84,13 @@ stage1/{train 或 test}/grid
 5. 建立 DataLoader，將資料分批讀入；GPU 模式才啟用 `pin_memory`。
 6. 建立模型、AdamW optimizer、CosineAnnealingLR scheduler 和 GradScaler。GradScaler 在 GPU 上配合混合精度訓練。
 7. 每個 epoch 對每批資料清除舊梯度、計算 loss、反向傳播、更新參數，再調整學習率。
-8. 每個 epoch 結束後計算驗證 loss 和 recall；recall 創新高時，將模型權重與輸入尺寸、格子尺寸、門檻、epoch 等資訊存進 checkpoint。
-9. 訓練完成後重新載入最佳 checkpoint，在 test 資料上評估並輸出結果。
+8. 每個 epoch 結束後計算驗證 loss、heatmap cell recall、Stage 1 候選 crop 對 GT 中心的覆蓋率，以及每張驗證影像平均提出的候選數。
+9. checkpoint 選擇以搜救任務的高 Recall 優先：目前以驗證集 GT crop 覆蓋率至少 99% 作為暫定門檻；達標的 epoch 中選平均候選數最少者，候選數相同時選覆蓋率較高者。若沒有 epoch 達標，先選覆蓋率最高者，再以候選數較少者決勝。候選數代表送交 Stage 2 的工作量，只在高覆蓋條件下用來減少不必要的分類計算。
+10. 訓練完成後重新載入依 validation 規則選出的 checkpoint，在 test 資料上輸出最後評估指標；test 結果不參與 checkpoint 選擇。
+
+99% 是目前專案採用的驗證操作門檻，用來落實老師「搜救優先高 Recall、Stage 2 可較慢」的方向，並非老師指定的固定數字。它應依新的驗證資料和系統需求檢視；不能只為降低候選數而犧牲人員覆蓋。
+
+`stage1_train.py` 的 `--threshold` 用於記錄 heatmap cell recall；`--proposal-threshold`、`--proposal-min-distance` 和 `--max-proposals` 則控制 validation 候選 crop 的產生方式。`evaluate_stage1_val.py` 用來在同一個 validation split、同一組候選設定下比較多個 checkpoint。該工具目前以 `--threshold` 同時計算 cell recall 並產生候選，因此比較時應明確使用相同 threshold、最小間距和候選上限。
 
 檔尾的 `if __name__ == "__main__":` 表示只有直接執行此檔時才會呼叫 `main()`；被其他檔案匯入時不會自動開始訓練。
 
@@ -190,6 +195,8 @@ stage2/{train 或 test}/{person 或 not_person}/影像檔
 ## 閱讀與加註解時可留意
 
 - Stage 1 threshold 決定哪些格子形成候選；person threshold 決定候選最後是否判為人。
+- Stage 1 checkpoint 選擇先滿足高 GT crop 覆蓋，再比較候選數；不能只以 cell recall 或較少候選單獨決定模型。
+- 目前 cascade 預設候選設定為 Stage 1 threshold `0.05`、最小間距 `1.0` 格、上限 `75` 個候選。這是暫定的高召回設定，候選上限會影響 Stage 2 的工作量。
 - Stage 1 前處理把影像由 960×540 補成 960×544，模型輸出 17×30 格子分數圖。
 - Stage 2 的分類索引由 `ImageFolder` 建立，推論需從 checkpoint 使用 `person_idx` 找到 person 分數。
 - `stage1_train.py` 預設輸出 `runs/stage1/best_enhanced.pt`；`cascade_infer.py` 的 stage1 預設 checkpoint 也是這個路徑。Stage 2 預設輸出為 `runs/stage2/best_stage2.pt`。
