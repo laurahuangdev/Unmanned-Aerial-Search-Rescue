@@ -8,5 +8,11 @@ __pycache__/
 *.py[cod]
 
 # Training checkpoints, smoke-test crops, and inference outputs
-/runs/
+/runs/*
+!/runs/stage1/
+!/runs/stage2/
+/runs/stage1/*
+/runs/stage2/*
+!/runs/stage1/exp*.pt
+!/runs/stage2/exp*.pt
 /results/

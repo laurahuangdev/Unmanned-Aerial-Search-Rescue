@@ -1,0 +1,2 @@
+runs/stage1/exp*.pt filter=lfs diff=lfs merge=lfs -text
+runs/stage2/exp*.pt filter=lfs diff=lfs merge=lfs -text
