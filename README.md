@@ -218,7 +218,9 @@ Stage 1 固定使用 `runs/stage1/exp03_fp32.pt`。以下三個 Stage 2 檔案�
 | `resnet18_ce_imagenet.pt` | ResNet-18 一般微調（CE） | 作為比較蒸餾成效的對照組 |
 | `resnet18_kd_imagenet.pt` | ResNet-18 知識蒸餾（KD） | 評估蒸餾成果、交付量化實驗 |
 
-**取得檔案**　目前 `.gitignore` 排除 `runs/distillation_exp02/`，現有 Git LFS 規則只涵蓋舊的 Stage 1、Stage 2 權重。請另向組員取得這三個檔案。若有伺服器帳號且專案在家目錄的 `UASR`，可在本機專案根目錄的 PowerShell 執行以下指令。下載時請留意同名檔案會被覆寫。
+**取得檔案**　這三個正式權重使用 Git LFS 管理。安裝 Git LFS 後執行 `git lfs install`，切換到 `server-training-workflow` 並更新分支，再於專案根目錄執行 `git lfs pull`。若需直接從伺服器下載，可使用下方指令。
+
+若有伺服器帳號且專案在家目錄的 `UASR`，可在本機專案根目錄的 PowerShell 執行以下指令。下載時請留意同名檔案會被覆寫。
 
 ```powershell
 $server = Read-Host "輸入 SSH 帳號與主機（例如 user@host）"

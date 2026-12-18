@@ -1,2 +1,5 @@
 runs/stage1/exp*.pt filter=lfs diff=lfs merge=lfs -text
 runs/stage2/exp*.pt filter=lfs diff=lfs merge=lfs -text
+runs/distillation_exp02/resnet50_teacher_imagenet.pt filter=lfs diff=lfs merge=lfs -text
+runs/distillation_exp02/resnet18_ce_imagenet.pt filter=lfs diff=lfs merge=lfs -text
+runs/distillation_exp02/resnet18_kd_imagenet.pt filter=lfs diff=lfs merge=lfs -text

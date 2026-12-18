@@ -16,3 +16,8 @@ __pycache__/
 !/runs/stage1/exp*.pt
 !/runs/stage2/exp*.pt
 /results/
+!/runs/distillation_exp02/
+/runs/distillation_exp02/*
+!/runs/distillation_exp02/resnet50_teacher_imagenet.pt
+!/runs/distillation_exp02/resnet18_ce_imagenet.pt
+!/runs/distillation_exp02/resnet18_kd_imagenet.pt
