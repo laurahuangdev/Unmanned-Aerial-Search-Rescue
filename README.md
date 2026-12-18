@@ -1,6 +1,8 @@
 # UASR 專案說明（Base）
 
-這三個檔案組成「先找候選位置，再確認是不是人，最後輸出標記圖片」的兩階段偵測流程：
+**ImageNet 版本請從第 4 節開始**，可直接使用已訓練的權重評估原圖。[實驗進度](PROGRESS.md) 收錄三個模型的完整比較。
+
+以下三個基礎程式組成「先找候選位置，再確認是不是人，最後輸出標記圖片」的兩階段偵測流程：
 
 ```text
 stage1_train.py：訓練候選區域模型
@@ -201,6 +203,83 @@ stage2/{train 或 test}/{person 或 not_person}/影像檔
 - Stage 2 的分類索引由 `ImageFolder` 建立，推論需從 checkpoint 使用 `person_idx` 找到 person 分數。
 - `stage1_train.py` 預設輸出 `runs/stage1/best_enhanced.pt`；`cascade_infer.py` 的 stage1 預設 checkpoint 也是這個路徑。Stage 2 預設輸出為 `runs/stage2/best_stage2.pt`。
 - 加註解時優先寫清楚區塊用途、資料形狀、函式輸入輸出、座標換算與評估指標；避免逐字重述每行程式。
+
+## 4. ImageNet 微調與知識蒸餾
+
+這條流程沿用 Stage 1，只替換 Stage 2。使用 [train_imagenet_exp02.py](train_imagenet_exp02.py) 訓練模型，用 [evaluate_imagenet_exp02.py](evaluate_imagenet_exp02.py) 評估完整流程。兩支程式需要同時保留，評估程式會從訓練程式匯入 `load_model`。
+
+### 4.1 選擇權重
+
+Stage 1 固定使用 `runs/stage1/exp03_fp32.pt`。以下三個 Stage 2 檔案請放在 `runs/distillation_exp02/`。單獨評估一個學生只需要該學生和 Stage 1 的權重。
+
+| Stage 2 權重 | 角色 | 使用時機 |
+|---|---|---|
+| `resnet50_teacher_imagenet.pt` | ResNet-50 教師 | 驗證教師品質、提供蒸餾目標 |
+| `resnet18_ce_imagenet.pt` | ResNet-18 一般微調（CE） | 作為比較蒸餾成效的對照組 |
+| `resnet18_kd_imagenet.pt` | ResNet-18 知識蒸餾（KD） | 評估蒸餾成果、交付量化實驗 |
+
+**取得檔案**　目前 `.gitignore` 排除 `runs/distillation_exp02/`，現有 Git LFS 規則只涵蓋舊的 Stage 1、Stage 2 權重。請另向組員取得這三個檔案。若有伺服器帳號且專案在家目錄的 `UASR`，可在本機專案根目錄的 PowerShell 執行以下指令。下載時請留意同名檔案會被覆寫。
+
+```powershell
+$server = Read-Host "輸入 SSH 帳號與主機（例如 user@host）"
+New-Item -ItemType Directory -Force -Path .\runs\distillation_exp02 | Out-Null
+scp "${server}:~/UASR/runs/distillation_exp02/*_imagenet.pt" ./runs/distillation_exp02/
+```
+
+**載入方式**　新版 checkpoint 的 `pipeline` 為 `imagenet_stage2_v2`。原有 `cascade_infer.py` 和 `evaluate_cascade_raw.py` 的 Stage 2 載入方式不相容。新版從原圖裁切 96×96，縮放至 64×64，套用 Lab CLAHE 與 DoG，轉為 0 至 1 的 RGB Tensor。模型內已執行 ImageNet 正規化，匯出或量化時請避免重複套用。
+
+### 4.2 使用現有權重評估原圖
+
+以下 Bash 指令在伺服器專案根目錄、已啟用 PyTorch 環境下執行。實驗使用 AMD MI210、PyTorch 2.6.0、torchvision 0.21.0 與 ROCm 6.4.3，另需 NumPy、Pillow 和 OpenCV。
+
+- 標註來自 `data/dataset_stages/stage1/test/index.csv`。
+- `sar_test_raw.zip` 需包含 `dataset_det/test/frames.csv` 及 `rgb_0000.jpg` 至 `rgb_0499.jpg`。程式依編號核對人數與高度，直接讀取 ZIP 中的原圖。
+- 將 `RAW_ZIP` 改成實際檔案路徑。若只評估 KD，將迴圈的清單縮短為 `resnet18_kd`。每次評估會建立新目錄，保留先前結果。
+
+```bash
+RAW_ZIP="$HOME/UASR/incoming/偏遠地區無人機搜救之人員偵測/sar_test_raw.zip"
+D=runs/distillation_exp02
+OUT="$D/eval_$(date +%Y%m%d_%H%M%S)"
+for model in resnet50_teacher resnet18_ce resnet18_kd; do
+  python evaluate_imagenet_exp02.py \
+    --raw-zip "$RAW_ZIP" --stage1 runs/stage1/exp03_fp32.pt \
+    --stage2 "$D/${model}_imagenet.pt" \
+    --stage1-threshold 0.05 --proposal-min-distance 1.0 \
+    --max-proposals 75 --person-threshold 0.5 \
+    --out "$OUT/cascade_${model}_imagenet.csv" || break
+done
+```
+
+確認三組均讀到 500 張影像、829 個人員標註，且 Stage 1 覆蓋 820 人次。若數字不同，先檢查資料版本、Stage 1 權重及候選參數。完整結果見 [PROGRESS.md](PROGRESS.md)。
+
+### 4.3 從 ImageNet 權重重新訓練
+
+僅做上述評估可跳過本節。重訓前需另備以下資料，首次使用 torchvision 預訓練權重時需可下載或預先快取。
+
+- `data/dataset_stages/stage2/train/` 中的裁切圖。
+- `data/mined_stage2_hard_negatives/exp02/` 中的困難背景裁切圖。
+- `data/distillation_splits/exp01/` 中的 `base_train.csv`、`hardneg_train.csv`、`validation_sources.txt`。此處的 exp01 是沿用的資料切分版本。請從原訓練環境取得這三份檔案，程式會檢查預留的 300 張來源影像是否混入。
+
+以下使用新的輸出目錄。訓練程式會拒絕覆寫已存在的 checkpoint，並只保留驗證 F1 最高的權重。
+
+```bash
+D=runs/distillation_exp02_rerun
+COMMON=(--epochs 30 --batch-size 32 --workers 2 --lr 0.0001 --seed 42)
+python train_imagenet_exp02.py --mode teacher "${COMMON[@]}" \
+  --out "$D/resnet50_teacher_imagenet.pt"
+```
+
+先檢查教師的裁切圖驗證結果。用第 4.2 節的指令評估教師時，保留新的 `D` 值，將迴圈限定為 `resnet50_teacher`。確認品質後，在同一個 Bash 工作階段執行兩組學生訓練。
+
+```bash
+python train_imagenet_exp02.py --mode ce "${COMMON[@]}" \
+  --out "$D/resnet18_ce_imagenet.pt"
+python train_imagenet_exp02.py --mode kd "${COMMON[@]}" \
+  --teacher "$D/resnet50_teacher_imagenet.pt" --alpha 0.5 --temperature 3 \
+  --out "$D/resnet18_kd_imagenet.pt"
+```
+
+KD 模式會自動凍結教師，只更新學生。比較時核對兩個學生的 `init_sha256`、`split_id`、`val_sources` 與訓練設定。再用第 4.2 節的評估流程，將 `D` 設為新目錄，對照三組結果。
 
 ## 實驗進度與結果
 

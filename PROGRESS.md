@@ -1,6 +1,8 @@
 # UASR 專案進度與實驗紀錄（Progress）
 
-## 1. 本次模型改善實驗紀錄
+**最新結果｜ImageNet 知識蒸餾**　同一批 500 張原圖上，ResNet-18 蒸餾版的 Recall 為 **97.59%**，一般微調版為 **97.23%**。蒸餾版淨少漏 3 人次，增加 353 個誤報框。完整結果見[第 2 節](#distillation-exp02)，重現指令見 [README.md](README.md)。
+
+## 1. 早期實驗與高召回候選設定
 
 本節記錄本次從原始影像檢查錯誤、提出改善方法、訓練實驗模型，到用 500 張 1920×1080 原圖評估的過程。實驗使用專案既有的 `sar_test_raw.zip`、`dataset_stages` 與模型 checkpoint，重點是檢查兩階段串接後的實際表現，而不只看單一分類器的測試分數。
 
@@ -47,7 +49,7 @@ Stage 1 的 cell recall 與 cascade 的 GT coverage recall 不相同。Cell reca
 | exp02_dilated | 0.15 / 1.5 / 50 | 482/829 (0.5814) | 338 / 126 / 491（Stage 2 exp02） | 0.7284 | 0.4077 | 0.5228 |
 | exp02_dilated | 0.10 / 1.0 / 100 | 802/829 (0.9674) | 745 / 617 / 84（Stage 2 exp02） | 0.5470 | 0.8987 | 0.6801 |
 
-放寬候選設定把 GT 覆蓋率從 58.14% 提高至 96.74%，但也帶進大量候選與背景誤報。這個 Stage 1 checkpoint 在原候選設定下表現不佳；放寬後雖找回更多人，整體 F1 仍低於目前最佳組合，因此不列為目前建議使用的 Stage 1 checkpoint。
+放寬候選設定把 GT 覆蓋率從 58.14% 提高至 96.74%，但也帶進大量候選與背景誤報。這個 Stage 1 checkpoint 在原候選設定下表現不佳；放寬後雖找回更多人，整體 F1 仍低於當時的基準組合，因此不列為目前建議使用的 Stage 1 checkpoint。
 
 ### 1.5 Stage 2 hard-negative mining 實驗
 
@@ -66,7 +68,7 @@ Stage 2 crop 分類結果：`best_epoch=22`、validation F1 `0.9990`、crop-leve
 
 兩次 Stage 1 coverage 都是 482/829；hard-negative 訓練使 FP 減少 48、TP 增加 27，F1 增加 0.0494。
 
-### 1.6 目前最佳原圖 cascade 結果
+### 1.6 早期原圖 cascade 基準
 
 使用原本較穩定的 Stage 1 exp01 搭配新版 Stage 2 exp02_hardneg，候選設定維持 0.15 / 1.5 / 50：
 
@@ -89,15 +91,15 @@ precision=0.7463 recall=0.7913 f1=0.7681
 empty_images=148; empty_images_with_false_positives=41
 ```
 
-原始 exp01 + exp01 baseline 在相同原圖流程與候選設定下為 `TP=645, FP=308, FN=184, precision=0.6768, recall=0.7780, F1=0.7239`；有誤報的空白影像為 59 張。更新 Stage 2 後，TP 增加 11、FP 減少 85、FN 減少 11，F1 提高 0.0442。這是目前建議保留的實驗組合。
+原始 exp01 + exp01 baseline 在相同原圖流程與候選設定下為 `TP=645, FP=308, FN=184, precision=0.6768, recall=0.7780, F1=0.7239`；有誤報的空白影像為 59 張。更新 Stage 2 後，TP 增加 11、FP 減少 85、FN 減少 11，F1 提高 0.0442。此組合作為早期比較基準。
 
-若將同一組 checkpoint 的候選設定放寬至 0.10 / 1.0 / 100，coverage 上升至 823/829 (0.9928)，TP=767、recall=0.9252，但 FP=759、precision=0.5026、F1=0.6514。候選過多會讓誤報增加，故不作為目前最佳設定。
+若將同一組 checkpoint 的候選設定放寬至 0.10 / 1.0 / 100，coverage 上升至 823/829 (0.9928)，TP=767、recall=0.9252，但 FP=759、precision=0.5026、F1=0.6514。候選過多會讓誤報增加，當時未採用這組設定。
 
 ### 1.7 結論與限制
 
 1. **Stage 2 hard-negative 訓練有實際改善**：cascade F1 從 0.7239 升至 0.7681，FP 從 308 降至 223。
 2. **Stage 1 鄰格標籤擴張尚未找到合適的平衡設定**：cell recall 不等於 GT crop 覆蓋率；放寬候選參數提高 recall，卻帶來大量誤報。
-3. **目前建議 checkpoint**：Stage 1 exp01 + Stage 2 exp02_hardneg；threshold 0.15、min distance 1.5、max proposals 50、person threshold 0.5。
+3. **當時的基準 checkpoint**：Stage 1 exp01 + Stage 2 exp02_hardneg；threshold 0.15、min distance 1.5、max proposals 50、person threshold 0.5。
 4. 這 500 張 test 影像已用於錯誤檢查和多次參數比較；數字適合記錄這次實驗，不應視為完全未參與調參的最終泛化估計。正式報告泛化能力時，應另留新的 holdout test set。
 5. 資料是 Isaac Sim 合成資料，只有一張地圖、有限人物模型和姿勢，且人物主要在開闊處。真實航拍、遮蔽、相機角度和不同地形仍需額外資料驗證。
 
@@ -121,17 +123,17 @@ python mine_stage2_hard_negatives.py --data data/dataset_stages --stage1 runs/st
 python stage2_train.py --data data/dataset_stages --extra-not-person data/mined_stage2_hard_negatives/exp02 --out runs/stage2/exp02_hardneg.pt
 ```
 
-重現目前建議組合的原圖評估：
+重現早期基準組合的原圖評估：
 
 ```bash
 python evaluate_cascade_raw.py --data data/dataset_stages --raw-zip "incoming/偏遠地區無人機搜救之人員偵測/sar_test_raw.zip" --stage1 runs/stage1/exp01.pt --stage2 runs/stage2/exp02_hardneg.pt --stage1-threshold 0.15 --proposal-min-distance 1.5 --max-proposals 50 --person-threshold 0.5 --out runs/improvements/exp01_stage1_exp02_stage2.csv
 ```
 
-### 1.9 目前、下一階段與最終目標
+### 1.9 早期規劃的階段目標
 
 以下是依本專案搜救情境提出的階段性工程目標，**不是通用或官方標準**。搜救任務重視找回人員，因此 Recall 要提高；同時也要控制 FP，避免大量背景候選增加人工檢查負擔。
 
-| 指標 | 目前結果 | 下一階段目標 | 最終展示目標 |
+| 指標 | 當時結果 | 下一階段目標 | 最終展示目標 |
 |---|---:|---:|---:|
 | Stage 1 GT crop 覆蓋率 | 87.1% | ≥90% | ≥95% |
 | Cascade Precision | 74.6% | ≥75% | ≥80% |
@@ -144,7 +146,7 @@ python evaluate_cascade_raw.py --data data/dataset_stages --raw-zip "incoming/�
 
 ### 1.10 通常如何朝目標改善
 
-1. **先保留目前最佳基準**：Stage 1 exp01 + Stage 2 exp02_hardneg，candidate threshold 0.15、proposal min distance 1.5、max proposals 50、person threshold 0.5。每次實驗只改一個因素，另存 checkpoint 與 per-image CSV。
+1. **保留早期基準**：Stage 1 exp01 + Stage 2 exp02_hardneg，candidate threshold 0.15、proposal min distance 1.5、max proposals 50、person threshold 0.5。每次實驗只改一個因素，另存 checkpoint 與 per-image CSV。
 2. **提高 Stage 1 覆蓋率**：在 training 中保留的 validation split 上比較 Stage 1 threshold、候選間距和候選數上限，直接計算 GT 中心被候選 crop 覆蓋的比例。選擇達到目標覆蓋率時候選數仍可接受的設定；不要只用 cell recall 選模型。候選數放寬雖可提高覆蓋，也會增加 Stage 2 計算量和誤報。
 3. **降低 Stage 2 背景誤報**：從 train split 挖掘容易被判成人、但不與任何 GT 人物框相交的背景 crop，加入 `not_person` 訓練。特別檢查空白影像、草地、樹叢、石頭等高分誤報；test 影像不可拿來訓練。
 4. **改善高空漏人**：按 AGL 分組檢查 FN。若候選 crop 涵蓋 GT 中心但 Stage 2 分數低，增加高空小人物的正例 crop；若候選沒有涵蓋 GT，優先調整 Stage 1 的訓練或候選產生策略。
@@ -221,3 +223,48 @@ python stage1_train.py --data data/dataset_stages --out runs/stage1/exp04_valsel
 
 另以 `exp03_fp32.pt` 搭配 Stage 2 `exp03_hardneg_highrecall.pt` 評估相同原圖流程，結果為 TP=755、FP=925、FN=74、Precision=0.4494、Recall=0.9107、F1=0.6018，空景誤報影像為 99 張。相較 Stage 2 `exp02_hardneg.pt` 的 TP=765、FP=675、FN=64、Recall=0.9228，這次高 Recall 專用 hard-negative 實驗並未改善 cascade，且漏人與誤報都增加；目前不應僅憑 Stage 2 crop-level 分數認定它更好。
 
+<a id="distillation-exp02"></a>
+
+## 2. ImageNet 微調與知識蒸餾（Distillation exp02）
+
+### 2.1 實驗設計
+
+固定 Stage 1 和候選設定，替換 Stage 2。**評估蒸餾效益時比較兩個 ResNet-18**，ResNet-50 提供教師預測與效能參考。操作步驟與權重檔名見 [README.md 第 4 節](README.md)。
+
+| Stage 2 | ImageNet 初始權重 | 參數量 | 最佳 epoch | 裁切圖驗證 F1 |
+|---|---|---:|---:|---:|
+| ResNet-50 教師 | ImageNet-1K V2 | 23,512,130 | 9 | 99.95% |
+| ResNet-18 一般微調（CE） | ImageNet-1K V1 | 11,177,538 | 17 | 99.84% |
+| ResNet-18 蒸餾（KD） | ImageNet-1K V1 | 11,177,538 | 5 | 99.73% |
+
+- **資料隔離**　從 3,000 張訓練來源中排除 Stage 1 預留的 300 張及對應裁切圖。其餘來源按影像分組，2,430 張用於訓練（19,290 個裁切樣本），270 張用於內部驗證（2,156 個裁切樣本）。這 300 張預留影像和下方的 500 張原圖評估集分開計算。
+- **訓練**　FP32、AdamW、餘弦退火、30 epochs、batch size 32、初始學習率 0.0001、seed 42。依內部驗證 F1 選出各自的最佳權重。KD 另需教師前向運算，兩組學生的訓練輪數相同。
+- **蒸餾**　教師完成任務微調與品質驗證後，在 KD 訓練期間保持評估模式並凍結權重。學生損失為 `L = (1 − α) L_CE + α T² KL(p_T(T) ‖ p_S(T))`，其中 α = 0.5、T = 3。加權交叉熵學習真實標籤，KL 項學習教師的類別機率。
+- **公平比較**　已核對兩個學生的模型架構、預訓練來源、初始權重 SHA-256、資料清單雜湊、驗證來源、總輪數、批次大小、學習率、種子及前處理，10 項均一致。相較教師，兩個學生的參數量均少約 52.46%。此差異來自模型架構，蒸餾沒有改變 ResNet-18 的參數量。
+
+### 2.2 完整兩階段偵測結果
+
+使用 500 張 1920×1080 原圖，共 829 個人員標註，其中 148 張無人。Stage 1 固定使用 `exp03_fp32.pt`，候選閾值 0.05、最小間距 1.0 格、每張最多 75 框。三組的 Stage 1 覆蓋均為 820/829（98.91%）。Stage 2 人員閾值固定為 0.5。
+
+原圖上的 96×96 候選框涵蓋真實標註框的中心點才可配對，採最大一對一配對。未配對的預測框計為 FP，可能包含背景誤判或同一人附近的重複框。
+
+| 模型 | TP | FP | FN | Recall | Precision | F1 | 有誤報的無人影像 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 教師 | 784 | 766 | 45 | 94.57% | **50.58%** | **65.91%** | 41 / 148 |
+| CE | 806 | 1,107 | 23 | 97.23% | 42.13% | 58.79% | 66 / 148 |
+| KD | **809** | 1,460 | **20** | **97.59%** | 35.65% | 52.23% | 87 / 148 |
+
+| 離地高度 AGL | 影像數 | 教師 Recall | CE Recall | KD Recall | KD 相對 CE |
+|---|---:|---:|---:|---:|---:|
+| ≤ 40 m | 37 | 96.83% | 98.41% | 98.41% | 持平 |
+| > 40 至 80 m | 221 | 97.27% | 99.70% | 99.09% | −0.61 個百分點 |
+| > 80 m | 242 | 92.20% | 95.18% | 96.33% | +1.15 個百分點 |
+
+各高度的 Recall 以該組人員標註總數為分母。伺服器原始逐張結果存於 `runs/distillation_exp02/` 下的 `cascade_teacher_imagenet.csv`、`cascade_ce_imagenet.csv` 和 `cascade_kd_imagenet.csv`。
+
+### 2.3 結論與限制
+
+- **搜救召回率**　KD 相較 CE 淨少漏 3 人次，Recall 提高 0.36 個百分點。改善集中在 80 公尺以上，中空則略降。
+- **誤報負擔**　KD 多出 353 個誤報框（+31.89%），平均每張從 2.21 增至 2.92 個。Precision 下降 6.48 個百分點，F1 下降 6.56 個百分點。裁切圖 F1 無法單獨代表完整系統表現。
+- **交付**　已完成教師微調、凍結教師、學生訓練與原圖比較。保留 CE 與 KD 兩組權重供後續量化比較。TensorRT、INT8、實機速度與部署品質尚未在本實驗驗證。
+- **適用範圍**　這次只有一個隨機種子，且 500 張測試影像已多次用於開發比較。結果僅反映本次固定閾值下的表現，尚無法確認小幅召回差距能否在獨立資料上重現。
